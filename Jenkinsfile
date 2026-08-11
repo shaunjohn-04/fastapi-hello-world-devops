@@ -2,10 +2,9 @@ pipeline {
     agent any
 
     environment {
-        DOCKER_IMAGE = "shaunjohnmathew/fastapi-app"
-        IMAGE_TAG = "${BUILD_NUMBER}"
-        DOCKER_CREDENTIALS = "dockerhub"
-        GIT_REPO = "https://github.com/shaunjohn-04/fastapi-hello-world-devops.git"
+        DOCKER_IMAGE = 'shaunjohnmathew/fastapi-hello-world'
+        DOCKER_TAG = "${BUILD_NUMBER}"
+        DOCKER_CREDENTIALS = 'dockerhub-credentials'
     }
 
     stages {
@@ -20,8 +19,16 @@ pipeline {
         stage('Install Dependencies') {
             steps {
                 sh '''
-                    python3 -m pip install --upgrade pip
-                    pip3 install -r requirements.txt
+                    echo "Creating Python virtual environment..."
+
+                    python3 -m venv venv
+
+                    . venv/bin/activate
+
+                    python -m pip install --upgrade pip
+                    pip install -r requirements.txt
+
+                    echo "Dependencies installed successfully."
                 '''
             }
         }
@@ -29,8 +36,11 @@ pipeline {
         stage('Test') {
             steps {
                 sh '''
-                    python3 -m py_compile app.py
-                    echo "FastAPI application syntax check passed"
+                    . venv/bin/activate
+
+                    python -m py_compile app.py
+
+                    echo "FastAPI application syntax check passed."
                 '''
             }
         }
@@ -43,8 +53,8 @@ pipeline {
                     withSonarQubeEnv('sonarqube') {
                         sh """
                             ${scannerHome}/bin/sonar-scanner \
-                            -Dsonar.projectKey=fastapi-gitops-app \
-                            -Dsonar.projectName=FastAPI GitOps App \
+                            -Dsonar.projectKey=fastapi-hello-world \
+                            -Dsonar.projectName="FastAPI Hello World" \
                             -Dsonar.sources=. \
                             -Dsonar.sourceEncoding=UTF-8
                         """
@@ -56,27 +66,37 @@ pipeline {
         stage('Build Docker Image') {
             steps {
                 sh '''
-                    docker build -t ${DOCKER_IMAGE}:${IMAGE_TAG} .
+                    echo "Building Docker image..."
+
+                    docker build \
+                        -t ${DOCKER_IMAGE}:${DOCKER_TAG} \
+                        -t ${DOCKER_IMAGE}:latest \
+                        .
+
+                    echo "Docker image built successfully."
                 '''
             }
         }
 
         stage('Push Docker Image') {
             steps {
-                withCredentials([
-                    usernamePassword(
-                        credentialsId: "${DOCKER_CREDENTIALS}",
-                        usernameVariable: 'DOCKER_USERNAME',
-                        passwordVariable: 'DOCKER_PASSWORD'
-                    )
-                ]) {
-                    sh '''
-                        echo "$DOCKER_PASSWORD" | docker login -u "$DOCKER_USERNAME" --password-stdin
+                script {
+                    withCredentials([
+                        usernamePassword(
+                            credentialsId: "${DOCKER_CREDENTIALS}",
+                            usernameVariable: 'DOCKER_USERNAME',
+                            passwordVariable: 'DOCKER_PASSWORD'
+                        )
+                    ]) {
+                        sh '''
+                            echo "$DOCKER_PASSWORD" | docker login -u "$DOCKER_USERNAME" --password-stdin
 
-                        docker push ${DOCKER_IMAGE}:${IMAGE_TAG}
+                            docker push ${DOCKER_IMAGE}:${DOCKER_TAG}
+                            docker push ${DOCKER_IMAGE}:latest
 
-                        docker logout
-                    '''
+                            docker logout
+                        '''
+                    }
                 }
             }
         }
@@ -84,14 +104,16 @@ pipeline {
         stage('Update Deployment File') {
             steps {
                 sh '''
-                    sed -i "s|image:.*|image: ${DOCKER_IMAGE}:${IMAGE_TAG}|" k8s/deployment.yaml
+                    echo "Updating Kubernetes deployment..."
 
-                    git config user.email "jenkins@localhost"
+                    sed -i "s|image: .*|image: ${DOCKER_IMAGE}:${DOCKER_TAG}|" k8s/deployment.yaml
+
                     git config user.name "Jenkins"
+                    git config user.email "jenkins@localhost"
 
                     git add k8s/deployment.yaml
 
-                    git commit -m "Update FastAPI image tag to ${IMAGE_TAG} [skip ci]" || true
+                    git diff --cached --quiet || git commit -m "Update FastAPI image tag to ${DOCKER_TAG} [skip ci]"
 
                     git push origin HEAD:main
                 '''
@@ -101,16 +123,15 @@ pipeline {
 
     post {
         success {
-            echo "Pipeline completed successfully!"
-            echo "Docker image: ${DOCKER_IMAGE}:${IMAGE_TAG}"
-            echo "Argo CD will deploy the updated image."
+            echo 'Pipeline completed successfully!'
         }
 
         failure {
-            echo "Pipeline failed. Check the stage logs."
+            echo 'Pipeline failed. Check the stage logs.'
         }
 
         always {
+            sh 'rm -rf venv || true'
             cleanWs()
         }
     }
