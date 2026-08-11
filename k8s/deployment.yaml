@@ -20,7 +20,7 @@ spec:
     spec:
       containers:
         - name: fastapi-app
-          image: shaunjohnmathew/fastapi-gitops-app:1
+          image: shaunjohnmathew/fastapi-hello-world:9
 
           ports:
             - containerPort: 8000
