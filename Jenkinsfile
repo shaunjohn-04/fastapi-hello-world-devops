@@ -1,10 +1,16 @@
 pipeline {
+
     agent any
+
+    options {
+        skipDefaultCheckout(true)
+    }
 
     environment {
         DOCKER_IMAGE = 'shaunjohnmathew/fastapi-hello-world'
         DOCKER_TAG = "${BUILD_NUMBER}"
         DOCKER_CREDENTIALS = 'dockerhub-credentials'
+        GITHUB_CREDENTIALS = 'github-credentials'
     }
 
     stages {
@@ -56,7 +62,8 @@ pipeline {
                             -Dsonar.projectKey=fastapi-hello-world \
                             -Dsonar.projectName="FastAPI Hello World" \
                             -Dsonar.sources=. \
-                            -Dsonar.sourceEncoding=UTF-8
+                            -Dsonar.sourceEncoding=UTF-8 \
+                            -Dsonar.python.version=3.11
                         """
                     }
                 }
@@ -89,7 +96,9 @@ pipeline {
                         )
                     ]) {
                         sh '''
-                            echo "$DOCKER_PASSWORD" | docker login -u "$DOCKER_USERNAME" --password-stdin
+                            echo "$DOCKER_PASSWORD" | docker login \
+                                -u "$DOCKER_USERNAME" \
+                                --password-stdin
 
                             docker push ${DOCKER_IMAGE}:${DOCKER_TAG}
                             docker push ${DOCKER_IMAGE}:latest
@@ -103,25 +112,52 @@ pipeline {
 
         stage('Update Deployment File') {
             steps {
-                sh '''
-                    echo "Updating Kubernetes deployment..."
+                script {
 
-                    sed -i "s|image: .*|image: ${DOCKER_IMAGE}:${DOCKER_TAG}|" k8s/deployment.yaml
+                    withCredentials([
+                        usernamePassword(
+                            credentialsId: "${GITHUB_CREDENTIALS}",
+                            usernameVariable: 'GITHUB_USERNAME',
+                            passwordVariable: 'GITHUB_TOKEN'
+                        )
+                    ]) {
 
-                    git config user.name "Jenkins"
-                    git config user.email "jenkins@localhost"
+                        sh '''
+                            echo "Updating Kubernetes deployment..."
 
-                    git add k8s/deployment.yaml
+                            sed -i "s|image: .*|image: ${DOCKER_IMAGE}:${DOCKER_TAG}|" \
+                                k8s/deployment.yaml
 
-                    git diff --cached --quiet || git commit -m "Update FastAPI image tag to ${DOCKER_TAG} [skip ci]"
+                            git config user.name "Jenkins"
+                            git config user.email "jenkins@localhost"
 
-                    git push origin HEAD:main
-                '''
+                            git add k8s/deployment.yaml
+
+                            if git diff --cached --quiet; then
+                                echo "No deployment changes."
+                            else
+                                git commit -m "Update FastAPI image tag to ${DOCKER_TAG} [skip ci]"
+
+                                git config credential.helper store
+
+                                printf "https://%s:%s@github.com\\n" \
+                                    "$GITHUB_USERNAME" \
+                                    "$GITHUB_TOKEN" > ~/.git-credentials
+
+                                git push origin HEAD:main
+
+                                rm -f ~/.git-credentials
+                                git config --unset credential.helper || true
+                            fi
+                        '''
+                    }
+                }
             }
         }
     }
 
     post {
+
         success {
             echo 'Pipeline completed successfully!'
         }
